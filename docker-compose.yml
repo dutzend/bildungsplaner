@@ -1,0 +1,97 @@
+# docker-compose.yml
+
+version: "3.9"
+
+services:
+  # ════════════════════════════════════════════
+  # DATENBANK
+  # ════════════════════════════════════════════
+  db:
+    image: postgres:16-alpine
+    container_name: bildungsplaner-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-bildungsplaner}
+      POSTGRES_USER: ${DB_USER:-bildungsplaner}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-sicheres_passwort_123}
+      POSTGRES_INITDB_ARGS: "--locale=de_DE.UTF-8"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-bildungsplaner}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ════════════════════════════════════════════
+  # BACKEND (FastAPI)
+  # ════════════════════════════════════════════
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: bildungsplaner-api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${DB_USER:-bildungsplaner}:${DB_PASSWORD:-sicheres_passwort_123}@db:5432/${DB_NAME:-bildungsplaner}
+      SECRET_KEY: ${SECRET_KEY:-dev-secret-key-change-in-production}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      BUNDESLAND: ${BUNDESLAND:-NW}
+    volumes:
+      - ./backend/app:/app/app          # Hot-Reload in Dev
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    command: >
+      sh -c "
+        echo 'Warte auf Datenbank...' &&
+        alembic upgrade head &&
+        echo 'Migrationen fertig.' &&
+        python -m app.scripts.seed &&
+        echo 'Testdaten geladen.' &&
+        uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+      "
+
+  # ════════════════════════════════════════════
+  # FRONTEND (Vue.js — Dev-Server)
+  # ════════════════════════════════════════════
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: development              # Multi-Stage: Dev oder Prod
+    container_name: bildungsplaner-web
+    restart: unless-stopped
+    environment:
+      VITE_API_URL: http://localhost:${API_PORT:-8000}
+    volumes:
+      - ./frontend/src:/app/src        # Hot-Reload
+      - ./frontend/index.html:/app/index.html
+    ports:
+      - "${FRONTEND_PORT:-3000}:5173"
+    depends_on:
+      - backend
+
+  # ════════════════════════════════════════════
+  # ADMINER (DB-Verwaltung, optional)
+  # ════════════════════════════════════════════
+  adminer:
+    image: adminer:latest
+    container_name: bildungsplaner-adminer
+    restart: unless-stopped
+    ports:
+      - "${ADMINER_PORT:-8080}:8080"
+    depends_on:
+      - db
+    profiles:
+      - tools                          # Nur mit --profile tools starten
+
+volumes:
+  postgres_data:
+    name: bildungsplaner-pgdata
